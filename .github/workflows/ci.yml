@@ -1,0 +1,110 @@
+# ==============================================================================
+# Agent V-TRON — Offline CI Quality Gate
+# ==============================================================================
+# Runs with ZERO API keys (VTRON_LLM_MODE=mock_replay).
+# Live-model evals (VTRON_LLM_MODE=gemini) MUST stay in a separate manual or
+# scheduled release-gate workflow with strict spend caps — never on PR CI.
+
+name: CI (Offline)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VTRON_LLM_MODE: mock_replay
+  GEMINI_API_KEY: ""
+  VTRON_HOST: 127.0.0.1
+  VTRON_PORT: "8000"
+  VTRON_MAX_RUN_COST_USD: "2.00"
+  VTRON_MAX_DAILY_COST_USD: "20.00"
+  VTRON_MAX_CONCURRENT_BROWSERS: "2"
+  VTRON_MAX_PROJECT_DISK_BYTES: "2147483648"
+  VTRON_LOG_LEVEL: INFO
+
+# Note: Pin third-party GitHub Actions (`@v4`/`@v5`) to full commit SHAs before public release.
+
+jobs:
+  backend:
+    name: Backend (Python 3.13 / Offline)
+    runs-on: windows-latest # Matches ADR-0001 primary platform; switch to ubuntu-latest if faster Linux CI is desired
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
+
+      - name: Sync dependencies (frozen lockfile)
+        run: uv sync --frozen
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Type-check (mypy)
+        run: uv run mypy src
+
+      - name: Test suite (offline mock_replay, zero API keys)
+        # Note: add `-m "not live"` once the `live` marker is registered in backend/pyproject.toml.
+        run: uv run pytest
+
+      - name: Offline deterministic eval harness (zero API keys)
+        run: uv run python ../evals/run_evals.py --mode offline --baseline ../evals/baselines/latest-summary.json
+
+      - name: Dependency vulnerability audit (pip-audit)
+        # Queries public advisory database; requires no API keys or credentials.
+        run: uv run pip-audit
+
+  frontend:
+    name: Frontend (Node 24 / React 19 + Vite)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies (frozen lockfile)
+        run: npm ci
+
+      - name: Type-check (tsc)
+        run: npx tsc --noEmit
+
+      - name: Unit tests (vitest)
+        run: npx vitest run
+
+      - name: Production build (vite)
+        run: npm run build
+
+      - name: Dependency vulnerability audit (npm audit)
+        # Queries public advisory database; requires no API keys or credentials.
+        run: npm audit --audit-level=high

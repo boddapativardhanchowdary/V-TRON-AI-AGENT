@@ -1,0 +1,12 @@
+{
+  "name": "ai-dev-team",
+  "displayName": "Agent V-TRON AI Dev Team",
+  "version": "1.0.0",
+  "description": "Specialized AI engineering dev team for designing, building, evaluating, securing, and operating Agent V-TRON as a general-purpose autonomous tool-using agent.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Run the architecture RFC with agent-architect to define Agent V-TRON's scope and tech stack",
+    "Design tool contracts and safety boundaries for Agent V-TRON's first core tools",
+    "Build an initial golden eval suite and run a security review before our first milestone"
+  ]
+}

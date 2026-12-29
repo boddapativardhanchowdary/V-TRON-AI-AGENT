@@ -1,0 +1,60 @@
+# ==============================================================================
+# Agent V-TRON — Git Ignore Rules
+# ==============================================================================
+# Intentionally COMMITTED files (do NOT ignore):
+#   .env.example, backend/uv.lock, frontend/package-lock.json
+# ==============================================================================
+
+# Secrets & local environment overrides
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Runtime data, encrypted sessions, artifacts & SQLite databases
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Python / uv / tooling caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Vite / frontend build artifacts
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local eval outputs & Playwright artifacts
+evals/results/local/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Logs, temp files & OS clutter
+*.log
+*.tmp
+*.bak
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Ensure lockfiles remain tracked
+!uv.lock
+!package-lock.json
