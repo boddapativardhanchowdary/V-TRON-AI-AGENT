@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 import uuid
@@ -79,7 +80,7 @@ from vtron.schemas.exploration import (
 from vtron.security.artifact_store import LocalArtifactStore
 from vtron.security.egress_proxy import AuthenticatingEgressProxy
 from vtron.security.prod_policy import assert_prod_not_expired
-from vtron.security.sanitizer import DataSanitizer, scrub_url_for_audit
+from vtron.security.sanitizer import DataSanitizer, detect_prompt_injection, scrub_url_for_audit
 from vtron.services.url_analyzer import build_ssrf_guard
 
 logger = get_logger(__name__)
@@ -694,7 +695,20 @@ class ExplorerService:
                                         wait_until="domcontentloaded",
                                         timeout=15_000,
                                     )
-                                    await asyncio.sleep(0.25)
+                                    # Wait briefly for client-side SPA hydration (up to 2.5s)
+                                    for _ in range(10):
+                                        try:
+                                            txt_len = int(
+                                                await page.evaluate(
+                                                    "() => (document.body && "
+                                                    "document.body.innerText || '').trim().length"
+                                                )
+                                            )
+                                            if txt_len >= 20:
+                                                break
+                                        except Exception:
+                                            break
+                                        await asyncio.sleep(0.25)
                                 except Exception as exc:
                                     self._emit_log(
                                         project_id,
@@ -739,6 +753,27 @@ class ExplorerService:
                                     extra_hidden_count=extra_hidden_count,
                                     override_has_password=override_pw,
                                 )
+                                # Ground-truth fallback for document.title on JS-rendered SPAs
+                                if not snap.title:
+                                    try:
+                                        live_title = sanitizer.scrub_text(
+                                            str(await page.title() or "").strip()
+                                        )[:200]
+                                        if live_title:
+                                            snap_inj = snap.injection_suspect
+                                            snap_srcs = list(snap.injection_sources)
+                                            if detect_prompt_injection(live_title):
+                                                snap_inj = True
+                                                if "title" not in snap_srcs:
+                                                    snap_srcs.append("title")
+                                            snap = dataclasses.replace(
+                                                snap,
+                                                title=live_title,
+                                                injection_suspect=snap_inj,
+                                                injection_sources=snap_srcs,
+                                            )
+                                    except Exception:
+                                        pass
 
                                 has_captcha = bool(_CAPTCHA_OR_MFA_RE.search(snap.visible_text))
                                 is_auth_wall = (
@@ -1236,6 +1271,7 @@ class ExplorerService:
                             "stripped_hidden_count": snap.stripped_hidden_count,
                             "element_count": len(snap.elements),
                             "injection_sources": snap.injection_sources,
+                            "headings": snap.headings[:6],
                             "visible_summary": snap.visible_text[:500],
                             "truncated": snap.truncated,
                         },

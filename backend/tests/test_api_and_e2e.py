@@ -30,7 +30,10 @@ def test_env_scrubbing_removes_secrets_at_boot(
     monkeypatch.setenv("VTRON_EPHEMERAL_DEV_KEY", "1")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-secret-123456")
     monkeypatch.setenv("VTRON_ADMIN_TOKEN", "test-admin-token-123456789012345")
+    empty_env = tmp_path / "empty.env"
+    empty_env.write_text("", encoding="utf-8")
     load_settings(
+        env_file=empty_env,
         scrub_env=True,
         overrides={"data_dir": tmp_path / "d", "db_path": tmp_path / "d" / "v.db"},
     )

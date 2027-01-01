@@ -190,6 +190,11 @@ class TestCaseService:
             )
             elems_by_page: dict[str, list[GroundedElementInput]] = defaultdict(list)
             for el in all_elems:
+                raw_cands = (
+                    json.loads(el.locator_candidates_json)
+                    if el.locator_candidates_json
+                    else []
+                )
                 elems_by_page[el.page_node_id].append(
                     GroundedElementInput(
                         id=el.id,
@@ -201,6 +206,7 @@ class TestCaseService:
                         input_type=el.input_type,
                         is_required=bool(el.is_required),
                         safety_flag=el.safety_flag,
+                        locator_candidates=raw_cands if isinstance(raw_cands, list) else [],
                     )
                 )
             all_apis, _ = repos.list_api_endpoints(session, project_id, kmap.id, limit=500)
@@ -228,18 +234,33 @@ class TestCaseService:
 
             for mod in mods:
                 mod_page_ids = json.loads(mod.page_node_ids_json)
-                mod_pages = [
-                    GroundedPageInput(
-                        id=page_by_id[pid].id,
-                        url_raw=page_by_id[pid].url_raw,
-                        url_template=page_by_id[pid].url_template,
-                        page_type=page_by_id[pid].page_type,
-                        title=page_by_id[pid].title,
-                        requires_auth=bool(page_by_id[pid].requires_auth),
+                mod_pages = []
+                for pid in mod_page_ids:
+                    if pid not in page_by_id:
+                        continue
+                    pn = page_by_id[pid]
+                    summary_obj = (
+                        json.loads(pn.a11y_summary_json) if pn.a11y_summary_json else {}
                     )
-                    for pid in mod_page_ids
-                    if pid in page_by_id
-                ]
+                    raw_headings = (
+                        summary_obj.get("headings")
+                        if isinstance(summary_obj, dict)
+                        else None
+                    )
+                    headings = raw_headings if isinstance(raw_headings, list) else []
+                    first_h = str(headings[0]).strip() if headings else None
+                    mod_pages.append(
+                        GroundedPageInput(
+                            id=pn.id,
+                            url_raw=pn.url_raw,
+                            url_template=pn.url_template,
+                            page_type=pn.page_type,
+                            title=pn.title,
+                            requires_auth=bool(pn.requires_auth),
+                            visible_heading=first_h,
+                            injection_suspect=bool(pn.injection_suspect),
+                        )
+                    )
                 mod_elems: list[GroundedElementInput] = []
                 for mp in mod_pages:
                     mod_elems.extend(elems_by_page.get(mp.id, []))

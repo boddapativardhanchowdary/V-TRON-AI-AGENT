@@ -156,8 +156,13 @@ def test_non_loopback_host_rejected_without_tls_and_pricing_override_validated(
     monkeypatch.setenv("VTRON_EPHEMERAL_DEV_KEY", "1")
     monkeypatch.setenv("VTRON_HOST", "0.0.0.0")
     monkeypatch.setenv("VTRON_COOKIE_SECURE", "0")
+    empty_env = tmp_path / "empty.env"
+    empty_env.write_text("", encoding="utf-8")
     with pytest.raises(ValueError, match="non-loopback"):
-        load_settings(overrides={"data_dir": tmp_path / "d", "db_path": tmp_path / "d" / "v.db"})
+        load_settings(
+            env_file=empty_env,
+            overrides={"data_dir": tmp_path / "d", "db_path": tmp_path / "d" / "v.db"},
+        )
 
     with pytest.raises(ValueError, match="valid JSON"):
         parse_pricing_overrides_json("{not-json")

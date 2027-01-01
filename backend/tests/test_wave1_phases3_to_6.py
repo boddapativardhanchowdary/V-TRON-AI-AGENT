@@ -1002,8 +1002,12 @@ def test_wave1_phases3_to_6_full_pipeline_live_chrome(
         assert gen2.json()["deduplicated_skipped_count"] == g1["created_count"]
 
         mod_id = und["modules"][0]["id"]
-        # Manual case with Jaccard >= 0.85 triggers duplicate_candidate=True
-        base_tc = g1["test_cases"][0]
+        # Manual case with Jaccard >= 0.85 triggers duplicate_candidate=True (needs >=6 tokens)
+        base_tc = next(
+            tc
+            for tc in g1["test_cases"]
+            if len(tc["scenario_title"].replace(":", " ").split()) >= 6
+        )
         dup_res = client.post(
             f"/api/projects/{proj_id}/test-cases",
             headers=headers,

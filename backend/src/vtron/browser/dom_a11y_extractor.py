@@ -201,18 +201,24 @@ def _build_locator_candidates(
     data_testid: str | None,
     el_id: str | None,
     el_name: str | None,
+    placeholder: str | None = None,
 ) -> list[dict[str, str]]:
     cands: list[dict[str, str]] = []
+    if data_testid:
+        esc_tid = data_testid[:120].replace("'", "\\'")
+        cands.append({"strategy": "test_id", "value": f"[data-testid='{esc_tid}']"})
+    if el_id and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", el_id):
+        cands.append({"strategy": "css", "value": f"#{el_id[:80]}"})
+    if el_name:
+        esc_name = el_name[:80].replace("'", "\\'")
+        cands.append({"strategy": "css", "value": f"{tag}[name='{esc_name}']"})
+    if placeholder:
+        esc_ph = placeholder[:80].replace("'", "\\'")
+        cands.append({"strategy": "css", "value": f"{tag}[placeholder='{esc_ph}']"})
     if role and name:
         cands.append({"strategy": "role", "value": f"{role}[name={name[:80]}]"})
-    if data_testid:
-        cands.append({"strategy": "test_id", "value": data_testid[:120]})
     if name:
         cands.append({"strategy": "label", "value": name[:80]})
-    if el_id:
-        cands.append({"strategy": "css", "value": f"#{el_id[:80]}"})
-    elif el_name:
-        cands.append({"strategy": "css", "value": f"{tag}[name='{el_name[:80]}']"})
     return cands[:5]
 
 
@@ -225,7 +231,7 @@ def _classify_page_type(
 ) -> PageType:
     if http_status >= 400:
         return PageType.ERROR
-    path_l = url.lower().split("?", 1)[0]
+    pure_path = (urlsplit(url).path or "/").rstrip("/").lower() or "/"
     title_l = (title or "").lower()
     has_password = any((e.input_type or "").lower() == "password" for e in elements)
     has_form = any(e.element_kind == ElementKind.FORM for e in elements)
@@ -236,26 +242,38 @@ def _classify_page_type(
         if e.element_kind in {ElementKind.INPUT, ElementKind.TEXTAREA, ElementKind.SELECT}
     )
 
-    if any(tok in path_l for tok in ("/register", "/signup", "/sign-up")):
+    if any(tok in pure_path for tok in ("/register", "/signup", "/sign-up")):
         return PageType.REGISTER
-    if any(tok in path_l for tok in ("/login", "/signin", "/sign-in", "/auth")) or (
+    if any(tok in pure_path for tok in ("/login", "/signin", "/sign-in", "/auth")) or (
         has_password and input_count <= 4
     ):
         return PageType.LOGIN
-    if any(tok in path_l for tok in ("/settings", "/preferences", "/account/settings")):
+    if any(tok in pure_path for tok in ("/settings", "/preferences", "/account/settings")):
         return PageType.SETTINGS
-    if any(tok in path_l for tok in ("/dashboard", "/overview")) or "dashboard" in title_l:
+    if any(tok in pure_path for tok in ("/dashboard", "/overview")) or "dashboard" in title_l:
         return PageType.DASHBOARD
-    if re.search(r"/\d+(?:/|$)", path_l) or re.search(
-        r"/[0-9a-f]{8}-[0-9a-f]{4}-", path_l, re.IGNORECASE
+    if re.search(r"/\d+(?:/|$)", pure_path) or re.search(
+        r"/[0-9a-f]{8}-[0-9a-f]{4}-", pure_path, re.IGNORECASE
     ):
         return PageType.DETAIL
-    if path_l.rstrip("/").endswith(("/home", "")) or path_l == "/":
+    # Exact path check — never str.endswith("") which matches EVERY string!
+    if pure_path in {"/", "/home", "/index.html"}:
         return PageType.HOME
+    if (
+        has_form
+        and input_count >= 2
+        and any(
+            tok in pure_path
+            for tok in ("/new", "/create", "/edit", "/order", "/contact", "/checkout", "/submit")
+        )
+    ):
+        return PageType.FORM
+    if has_table or any(
+        tok in pure_path for tok in ("/catalog", "/products", "/items", "/list", "/search")
+    ):
+        return PageType.LIST
     if has_form and input_count >= 2:
         return PageType.FORM
-    if has_table:
-        return PageType.LIST
     return PageType.OTHER
 
 
@@ -295,6 +313,7 @@ class DomA11ySnapshot:
     stripped_hidden_count: int
     injection_suspect: bool
     injection_sources: list[str] = field(default_factory=list)
+    headings: list[str] = field(default_factory=list)
     dom_signature_hash: str = ""
     content_fingerprint: str = ""
 
@@ -309,10 +328,13 @@ class _DomParser(HTMLParser):
         self._form_stack: list[str] = []
         self._form_counter = 0
         self._in_title = False
+        self._in_heading: str | None = None
+        self._heading_buf: list[str] = []
         self._in_svg_meta = False
         self._current_el_idx: int | None = None
         self._current_el_text: list[str] = []
         self.title_parts: list[str] = []
+        self.headings: list[str] = []
         self.meta_texts: list[str] = []
         self.svg_meta_texts: list[str] = []
         self.attr_texts: list[str] = []
@@ -404,6 +426,7 @@ class _DomParser(HTMLParser):
             "data_testid": attr_map.get("data-testid") or attr_map.get("data-test-id"),
             "el_id": attr_map.get("id"),
             "el_name": attr_map.get("name"),
+            "placeholder": attr_map.get("placeholder"),
         }
         idx = len(self.raw_elements)
         self.raw_elements.append(entry)
@@ -445,6 +468,9 @@ class _DomParser(HTMLParser):
                 self._in_svg_meta = not effective_hidden
             elif not effective_hidden:
                 self._in_title = True
+        elif tag_l in {"h1", "h2"} and not effective_hidden and not effective_skip:
+            self._in_heading = tag_l
+            self._heading_buf = []
         elif tag_l == "desc" and self._in_svg():
             if not effective_hidden:
                 self._in_svg_meta = True
@@ -480,6 +506,12 @@ class _DomParser(HTMLParser):
             self._in_svg_meta = False
         elif tag_l == "desc":
             self._in_svg_meta = False
+        elif tag_l in {"h1", "h2"} and self._in_heading == tag_l:
+            joined_h = " ".join(self._heading_buf).strip()
+            if joined_h and len(self.headings) < 10:
+                self.headings.append(joined_h[:120])
+            self._in_heading = None
+            self._heading_buf = []
         if tag_l in {"a", "button"}:
             self._finalize_current_el_text()
         if tag_l == "form" and self._form_stack:
@@ -509,6 +541,8 @@ class _DomParser(HTMLParser):
             self.hidden_parts.append(cleaned)
             return
         self.visible_parts.append(cleaned)
+        if self._in_heading is not None:
+            self._heading_buf.append(cleaned)
         if self._current_el_idx is not None:
             self._current_el_text.append(cleaned)
 
@@ -526,8 +560,11 @@ async def capture_sanitized_page_html(page: Any) -> tuple[str, list[str], int, b
             const all = document.querySelectorAll('*');
             for (const el of all) {
                 const tag = (el.tagName || '').toLowerCase();
-                if (tag === 'html' || tag === 'head' || tag === 'body' ||
-                    tag === 'script' || tag === 'style' || tag === 'meta' || tag === 'link') {
+                // Skip non-rendered document metadata tags (<title> inside <head> has display:none
+                // in browser UA stylesheets — never stamp it hidden!)
+                if (tag === 'html' || tag === 'head' || tag === 'body' || tag === 'title' ||
+                    tag === 'script' || tag === 'style' || tag === 'meta' || tag === 'link' ||
+                    el.closest('head') !== null) {
                     continue;
                 }
                 const st = window.getComputedStyle(el);
@@ -694,6 +731,7 @@ def extract_dom_a11y_from_html(
             data_testid=raw_el["data_testid"],
             el_id=raw_el["el_id"],
             el_name=raw_el["el_name"],
+            placeholder=raw_el.get("placeholder"),
         )
         elements.append(
             ExtractedElement(
@@ -762,6 +800,12 @@ def extract_dom_a11y_from_html(
         else parser.has_password_input
     )
 
+    clean_headings = [
+        active_sanitizer.scrub_text(h)[:120]
+        for h in parser.headings
+        if h.strip() and not detect_prompt_injection(h)
+    ][:8]
+
     return DomA11ySnapshot(
         title=title,
         page_type=page_type,
@@ -776,6 +820,7 @@ def extract_dom_a11y_from_html(
         stripped_hidden_count=max(parser.stripped_hidden_count, extra_hidden_count),
         injection_suspect=len(injection_sources) > 0,
         injection_sources=injection_sources,
+        headings=clean_headings,
         dom_signature_hash=dom_sig,
         content_fingerprint=content_fp,
     )

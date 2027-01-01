@@ -121,6 +121,21 @@ def _infer_risk_level(key: str, pages: Sequence[PageNode], has_forms: bool) -> R
     return RiskLevel.LOW
 
 
+_OPTIONAL_FIELD_TOKENS: tuple[str, ...] = (
+    "search",
+    "filter",
+    "keyword",
+    "query",
+    "sort",
+    "notes",
+    "note",
+    "comment",
+    "memo",
+    "coupon",
+    "promo",
+)
+
+
 def _extract_validation_analysis(
     elements: Sequence[InteractiveElement],
 ) -> tuple[list[str], list[str]]:
@@ -128,11 +143,13 @@ def _extract_validation_analysis(
     inferred: list[str] = []
     missing: list[str] = []
     for el in elements:
-        if el.element_kind not in {"input", "textarea", "select"}:
+        if el.element_kind not in {"input", "textarea"}:
+            # Skip <select> dropdowns (bounded option list; no minlength/maxlength/pattern)
             continue
         attrs_raw = json.loads(el.validation_attrs_json) if el.validation_attrs_json else {}
         attrs = attrs_raw if isinstance(attrs_raw, dict) else {}
         label = (el.accessible_name or el.element_ref or el.tag)[:80]
+        label_l = label.lower()
         inp_type = (el.input_type or "").lower()
         present: list[str] = []
         if el.is_required:
@@ -143,10 +160,17 @@ def _extract_validation_analysis(
         if present:
             inferred.append(f"{label} ({', '.join(present)})")
         else:
-            # Flag inputs lacking explicit HTML validation constraints
-            if inp_type in {"hidden", "submit", "button", "checkbox", "radio"}:
+            # Skip non-critical / optional controls (search/filter/notes/comments)
+            if inp_type in {"hidden", "submit", "button", "checkbox", "radio", "search"}:
                 continue
-            if inp_type == "email" or "email" in label.lower():
+            if any(tok in label_l for tok in _OPTIONAL_FIELD_TOKENS):
+                continue
+            if "email" in label_l and inp_type != "email":
+                missing.append(
+                    f"Input '{label}' appears to be an email field but lacks type='email' "
+                    "or pattern validation."
+                )
+            elif inp_type == "email" or "email" in label_l:
                 missing.append(
                     f"Input '{label}' lacks required/pattern/maxlength validation hints."
                 )

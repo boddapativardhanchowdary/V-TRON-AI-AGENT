@@ -365,6 +365,10 @@ class BugService:
                     browser_name=b_name,
                 )
                 repro_status, bug_status = evaluate_repro_outcome(replay_statuses)
+                # Accuracy guardrail: inconclusive locator/selector mismatches must NEVER
+                # auto-promote to confirmed product defects without human triage.
+                if fc_val == FailureClass.INCONCLUSIVE:
+                    bug_status = BugStatus.SUSPECTED
 
             err_msg = sanitizer.scrub_text(str(info["error_message"]))[:500]
             sev, prio = score_severity_and_priority(

@@ -158,6 +158,40 @@ def enforce_pass_assertion_invariant(
     return requested_status
 
 
+def _looks_like_css_selector(hint: str) -> bool:
+    s = hint.strip()
+    if not s:
+        return False
+    return (
+        s.startswith(("#", ".", "["))
+        or bool(re.match(r"^[a-zA-Z][a-zA-Z0-9_-]*[\[#.:]", s))
+    )
+
+
+def _escape_css_attr(val: str) -> str:
+    return val.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _resolve_fill_locator(page: Any, target_hint: str) -> Any:
+    hint = target_hint.strip()
+    if _looks_like_css_selector(hint):
+        return page.locator(hint).first
+    esc = _escape_css_attr(hint)
+    return page.locator(
+        f"input[name='{esc}'], textarea[name='{esc}'], "
+        f"input[placeholder*='{esc}' i], textarea[placeholder*='{esc}' i], "
+        f"input[aria-label*='{esc}' i], input[type='text'], input[type='email'], textarea"
+    ).first
+
+
+def _resolve_click_locator(page: Any, target_hint: str) -> Any:
+    hint = target_hint.strip()
+    if _looks_like_css_selector(hint):
+        return page.locator(hint).first
+    esc = _escape_css_attr(hint)
+    return page.locator(f"a:has-text('{esc}'), button:has-text('{esc}')").first
+
+
 def classify_failure(exc: Exception) -> FailureClass:
     if isinstance(exc, VtronError):
         if exc.error_code in {
@@ -175,6 +209,13 @@ def classify_failure(exc: Exception) -> FailureClass:
             ErrorCode.SCHEME_DOWNGRADE_BLOCKED,
         }:
             return FailureClass.ENVIRONMENT_FAILURE
+    msg_l = str(exc).lower()
+    if "err_connection" in msg_l or "err_name_not_resolved" in msg_l or "net::" in msg_l:
+        return FailureClass.NETWORK_FAILURE
+    if "waiting for locator" in msg_l or "strict mode violation" in msg_l or (
+        "timeout" in msg_l and "locator" in msg_l
+    ):
+        return FailureClass.INCONCLUSIVE
     return FailureClass.ACTUAL_DEFECT
 
 
@@ -720,12 +761,7 @@ async def execute_test_case_11_steps(
                         )
                     )
                     val = (spec.input_data_ref or "")[:1024]
-                    loc = page.locator(
-                        f"input[name='{spec.target_hint}'], "
-                        f"textarea[name='{spec.target_hint}'], "
-                        f"input[placeholder*='{spec.target_hint}' i], "
-                        f"input[type='text'], input[type='email'], textarea"
-                    ).first
+                    loc = _resolve_fill_locator(page, spec.target_hint)
                     await loc.fill(val, timeout=10_000)
                     _record_step(
                         step_no=spec.step_no,
@@ -773,11 +809,7 @@ async def execute_test_case_11_steps(
                             spec.input_data_ref or "", timeout=10_000
                         )
                     else:
-                        await page.locator(
-                            f"a:has-text('{spec.target_hint}'), "
-                            f"button:has-text('{spec.target_hint}'), "
-                            f"{spec.target_hint}"
-                        ).first.click(timeout=15_000)
+                        await _resolve_click_locator(page, spec.target_hint).click(timeout=15_000)
                     _record_step(
                         step_no=spec.step_no,
                         loop_phase="8_execute",
@@ -844,8 +876,25 @@ async def execute_test_case_11_steps(
                             screenshot_artifact_id=last_shot_id,
                         )
                     else:
-                        last_failure_class = FailureClass.ACTUAL_DEFECT
-                        last_error_msg = f"Assertion '{spec.assertion_spec.type}' failed: {detail}"
+                        # Accuracy guardrail: missing element selector on input_validation is
+                        # inconclusive (possible stale locator), NOT a confirmed product defect!
+                        meta_obj = detail.get("meta")
+                        is_missing_selector = (
+                            spec.assertion_spec.type == "input_validation"
+                            and isinstance(meta_obj, dict)
+                            and meta_obj.get("found") is False
+                        )
+                        if is_missing_selector:
+                            last_failure_class = FailureClass.INCONCLUSIVE
+                            last_error_msg = (
+                                f"Inconclusive locator on '{spec.assertion_spec.type}': "
+                                f"target selector did not match DOM ({detail})."
+                            )
+                        else:
+                            last_failure_class = FailureClass.ACTUAL_DEFECT
+                            last_error_msg = (
+                                f"Assertion '{spec.assertion_spec.type}' failed: {detail}"
+                            )
                         _record_step(
                             step_no=spec.step_no,
                             loop_phase="10_assert",
